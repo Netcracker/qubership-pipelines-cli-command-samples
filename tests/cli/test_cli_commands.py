@@ -1,7 +1,10 @@
 import logging
 import os
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
+
 import yaml
 import re
 
@@ -65,6 +68,51 @@ class TestSampleCLICommands(unittest.TestCase):
         print(output.stderr)
         self.assertEqual(0, output.returncode)
         self.assertTrue("Clients import time" in output.stdout + output.stderr)
+
+    def test_git_create_branch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            seed = tmp / "seed"
+            repo = tmp / "files" / "repo"
+            params = tmp / "params.yaml"
+            context = tmp / "context.yaml"
+            output = tmp / "output.yaml"
+            repo.parent.mkdir(parents=True)
+
+            subprocess.run(["git", "init", "-q", str(seed)], check=True)
+            subprocess.run(["git", "-C", str(seed), "config", "user.email", "test@example.com"], check=True)
+            subprocess.run(["git", "-C", str(seed), "config", "user.name", "test"], check=True)
+            (seed / "file.txt").write_text("content")
+            subprocess.run(["git", "-C", str(seed), "add", "file.txt"], check=True)
+            subprocess.run(["git", "-C", str(seed), "commit", "-q", "-m", "initial"], check=True)
+            subprocess.run(["git", "clone", "-q", str(seed), str(repo)], check=True)
+
+            params.write_text(yaml.safe_dump({
+                "kind": "AtlasModuleParamsInsecure",
+                "apiVersion": "v1",
+                "params": {"branch": "test/branch"},
+            }))
+            context.write_text(yaml.safe_dump({
+                "kind": "AtlasModuleContextDescriptor",
+                "apiVersion": "v1",
+                "paths": {
+                    "input": {"params": str(params), "files": str(tmp / "files")},
+                    "output": {"params": str(output)},
+                },
+            }))
+            result = subprocess.run(["python", QUBER_CLI, "git-create-branch", f"--context_path={context}"],
+                                    capture_output=True, text=True)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+            pushed_sha = subprocess.run(["git", "-C", str(seed), "rev-parse", "refs/heads/test/branch"],
+                                        capture_output=True, text=True, check=True).stdout.strip()
+            head_sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                                      capture_output=True, text=True, check=True).stdout.strip()
+            self.assertEqual(head_sha, pushed_sha)
+
+            params = yaml.safe_load(output.read_text())
+            self.assertEqual("test/branch", params["params"]["branch"])
+            self.assertEqual(head_sha, params["params"]["commit_sha"])
 
 
 if __name__ == '__main__':
